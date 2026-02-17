@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DJ Voice Lab</title>
+<style>
+body{margin:0;background:#0f141b;color:#e6edf3;font-family:system-ui}
+.wrap{max-width:900px;margin:auto;padding:20px}
+.card{background:#151b23;padding:15px;border-radius:12px;margin-bottom:15px}
+button{padding:8px 12px;border-radius:8px;border:0;cursor:pointer;margin:4px}
+.primary{background:#3b82f6;color:#fff}
+.danger{background:#ef4444;color:#fff}
+.ok{background:#22c55e;color:#000}
+input[type=range]{width:200px}
+h2{margin:0 0 10px}
+.small{font-size:12px;color:#9ca3af}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<div class="card">
+<h2>Запись</h2>
+<button class="primary" id="micBtn">Разрешить микрофон</button>
+<button class="primary" id="recBtn">● Record</button>
+<button class="danger" id="stopBtn" disabled>■ Stop</button>
+<button class="ok" id="playBtn" disabled>▶ Play</button>
+<button id="loopBtn">Loop OFF</button>
+</div>
+
+<div class="card">
+<h2>Тон</h2>
+
+Low Cut (HPF) <span id="hpfVal">60</span> Hz<br>
+<input type="range" id="hpf" min="20" max="200" value="60"><br><br>
+
+High Cut (LPF) <span id="lpfVal">12000</span> Hz<br>
+<input type="range" id="lpf" min="3000" max="16000" value="12000"><br><br>
+
+Warmth <span id="warmVal">0</span><br>
+<input type="range" id="warm" min="0" max="100" value="0"><br><br>
+
+De-ess <span id="deessVal">0</span><br>
+<input type="range" id="deess" min="0" max="100" value="0">
+</div>
+
+<div class="card">
+<h2>Слои</h2>
+
+Layers <span id="layersVal">1</span><br>
+<input type="range" id="layers" min="1" max="3" value="1"><br><br>
+
+Delay Spread <span id="delayVal">60</span> ms<br>
+<input type="range" id="delay" min="20" max="180" value="60"><br><br>
+
+Depth <span id="depthVal">70</span>%<br>
+<input type="range" id="depth" min="30" max="100" value="70">
+</div>
+
+<div class="card">
+<h2>Выход</h2>
+Volume <span id="volVal">80</span>%<br>
+<input type="range" id="volume" min="0" max="100" value="80">
+<br><br>
+<button id="abBtn">A/B (сырой)</button>
+</div>
+
+</div>
+
+<script>
+let ctx=null;
+let stream=null;
+let recorder=null;
+let chunks=[];
+let buffer=null;
+let loop=false;
+let abMode=false;
+
+const micBtn=document.getElementById("micBtn");
+const recBtn=document.getElementById("recBtn");
+const stopBtn=document.getElementById("stopBtn");
+const playBtn=document.getElementById("playBtn");
+const loopBtn=document.getElementById("loopBtn");
+const abBtn=document.getElementById("abBtn");
+
+const hpf=document.getElementById("hpf");
+const lpf=document.getElementById("lpf");
+const warm=document.getElementById("warm");
+const deess=document.getElementById("deess");
+const layers=document.getElementById("layers");
+const delay=document.getElementById("delay");
+const depth=document.getElementById("depth");
+const volume=document.getElementById("volume");
+
+function ensureCtx(){
+ if(!ctx) ctx=new (window.AudioContext||window.webkitAudioContext)();
+}
+
+micBtn.onclick=async()=>{
+ stream=await navigator.mediaDevices.getUserMedia({audio:true});
+};
+
+recBtn.onclick=()=>{
+ if(!stream) return;
+ chunks=[];
+ recorder=new MediaRecorder(stream);
+ recorder.ondataavailable=e=>chunks.push(e.data);
+ recorder.onstop=async()=>{
+  ensureCtx();
+  const blob=new Blob(chunks,{type:"audio/webm"});
+  const ab=await blob.arrayBuffer();
+  buffer=await ctx.decodeAudioData(ab);
+  playBtn.disabled=false;
+ };
+ recorder.start();
+ recBtn.disabled=true;
+ stopBtn.disabled=false;
+};
+
+stopBtn.onclick=()=>{
+ recorder.stop();
+ recBtn.disabled=false;
+ stopBtn.disabled=true;
+};
+
+playBtn.onclick=()=>play();
+
+loopBtn.onclick=()=>{
+ loop=!loop;
+ loopBtn.textContent=loop?"Loop ON":"Loop OFF";
+};
+
+abBtn.onclick=()=>{
+ abMode=!abMode;
+ abBtn.textContent=abMode?"A/B (обработанный)":"A/B (сырой)";
+};
+
+function play(){
+ if(!buffer) return;
+ ensureCtx();
+ if(ctx.state==="suspended") ctx.resume();
+
+ const src=ctx.createBufferSource();
+ src.buffer=buffer;
+
+ if(abMode){
+  const g=ctx.createGain();
+  g.gain.value=volume.value/100;
+  src.connect(g).connect(ctx.destination);
+  src.start();
+  if(loop) src.onended=play;
+  return;
+ }
+
+ const mainGain=ctx.createGain();
+ mainGain.gain.value=volume.value/100;
+
+ const hp=ctx.createBiquadFilter();
+ hp.type="highpass";
+ hp.frequency.value=hpf.value;
+
+ const lp=ctx.createBiquadFilter();
+ lp.type="lowpass";
+ lp.frequency.value=lpf.value;
+
+ const lowShelf=ctx.createBiquadFilter();
+ lowShelf.type="lowshelf";
+ lowShelf.frequency.value=200;
+ lowShelf.gain.value=warm.value/10;
+
+ const deessF=ctx.createBiquadFilter();
+ deessF.type="peaking";
+ deessF.frequency.value=6000;
+ deessF.Q.value=5;
+ deessF.gain.value=-deess.value/5;
+
+ function layer(delayMs,gainMult){
+  const s=ctx.createBufferSource();
+  s.buffer=buffer;
+  const d=ctx.createDelay();
+  d.delayTime.value=delayMs/1000;
+  const g=ctx.createGain();
+  g.gain.value=(volume.value/100)*(gainMult);
+  s.connect(d);
+  d.connect(hp);
+  hp.connect(lp);
+  lp.connect(lowShelf);
+  lowShelf.connect(deessF);
+  deessF.connect(g);
+  g.connect(ctx.destination);
+  s.start();
+  return s;
+ }
+
+ layer(0,1.0);
+
+ if(layers.value>=2){
+  layer(delay.value,depth.value/100);
+ }
+
+ if(layers.value>=3){
+  layer(delay.value*1.8,(depth.value/100)*0.7);
+ }
+
+ if(loop){
+  setTimeout(play,buffer.duration*1000);
+ }
+}
+</script>
+</body>
+</html>
